@@ -8,6 +8,8 @@ import { getGuildConfig } from '../services/config/guildConfig.js';
 import { getCommandPrefix, getBotMessage, isBotOwner, isCommandCategoryEnabled, isMaintenanceMode } from '../config/bot.js';
 import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abuseProtection.js';
 import { createEmbed } from '../utils/embeds.js';
+import { handleAutomod } from '../services/automod/automodService.js';
+import { getAfk, clearAfk } from '../services/afkService.js';
 import { isCommandEnabled } from '../services/commandAccessService.js';
 import {
   getCountingGameConfig,
@@ -23,6 +25,10 @@ export default {
       if (message.author.bot || !message.guild) return;
 
       logger.debug(`Message received from ${message.author.tag}: ${message.content}`);
+
+      if (await handleAutomod(message)) return;
+
+      await handleAfk(message);
 
       const countingProcessed = await handleCountingGame(message, client);
       if (countingProcessed) {
@@ -164,5 +170,33 @@ async function handleCountingGame(message, client) {
   } catch (error) {
     logger.error('Error handling counting game:', error);
     return false;
+  }
+}
+
+async function handleAfk(message) {
+  try {
+    const guildId = message.guild.id;
+    const own = await getAfk(guildId, message.author.id);
+    if (own) {
+      await clearAfk(guildId, message.author.id);
+      const m = await message.channel.send({
+        content: `Welcome back ${message.author}, I removed your AFK status.`,
+        allowedMentions: { users: [message.author.id] },
+      }).catch(() => null);
+      if (m) setTimeout(() => m.delete().catch(() => {}), 6000);
+    }
+
+    for (const user of message.mentions.users.values()) {
+      if (user.id === message.author.id || user.bot) continue;
+      const afk = await getAfk(guildId, user.id);
+      if (afk) {
+        await message.reply({
+          content: `**${user.tag}** is AFK: ${afk.reason} (<t:${Math.floor(afk.since / 1000)}:R>)`,
+          allowedMentions: { parse: [], repliedUser: false },
+        }).catch(() => {});
+      }
+    }
+  } catch (error) {
+    logger.error('Error handling AFK:', error);
   }
 }
